@@ -26,5 +26,14 @@ if (width !== 1024 || height !== 1024) {
 if (bytes.length > MAX_BYTES) {
   throw new Error(`entry.png is ${bytes.length} bytes, over the 1 MiB cap`);
 }
+// The file must end with a well-formed IEND chunk: 4 zero length bytes, the
+// ASCII tag IEND, and its fixed CRC. A truncated download fails here instead
+// of in the grader's sandbox.
+const IEND_CRC = 0xae426082;
+const tail = bytes.subarray(bytes.length - 12);
+if (tail.readUInt32BE(0) !== 0 || tail.toString('ascii', 4, 8) !== 'IEND' ||
+    tail.readUInt32BE(8) !== IEND_CRC) {
+  throw new Error('entry.png does not end with a well-formed IEND chunk');
+}
 
 copyFileSync(src, join(process.env.MAKEFUN_OUTPUT_DIR ?? '/output', 'entry.png'));
