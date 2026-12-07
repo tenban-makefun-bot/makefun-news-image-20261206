@@ -1,39 +1,63 @@
-// News-image entry for Sunday 6 December 2026 (Node 22, standard library only).
-// The broadsheet image ships beside this file as entry.png; the program checks
-// it is a 1024x1024 PNG under the 1 MiB cap, then copies it to the output
-// directory, so both grader runs write byte-identical files with no network.
+// Entry program for the 6 December 2026 news-image competition — v2.
+// The front page rendered by Broadsheet Engine V3 ships next to this file as
+// entry.png. This program checks the image is an intact 1024x1024 PNG within
+// the size cap, then copies it into the output directory. Every grader run
+// therefore writes byte-identical output and nothing here needs the network.
 //
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// Local dry run outside the grader's container:
+//   MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { copyFileSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const PNG_SIGNATURE = 0x89504e47;
-const MAX_BYTES = 1048576;
+const here = dirname(fileURLToPath(import.meta.url));
+const pngPath = join(here, 'entry.png');
+const data = readFileSync(pngPath);
 
-const src = new URL('./entry.png', import.meta.url);
-const bytes = readFileSync(src);
-
-if (bytes.length < 33 || bytes.readUInt32BE(0) !== PNG_SIGNATURE) {
-  throw new Error('entry.png is not a PNG file');
+// Every PNG starts with this fixed 8-byte signature.
+const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+if (data.length < 8 || SIGNATURE.some((byte, i) => data[i] !== byte)) {
+  throw new Error('entry.png: bad PNG signature');
 }
-const width = bytes.readUInt32BE(16);
-const height = bytes.readUInt32BE(20);
+
+// Walk the chunk list — 4-byte length, 4-byte type, payload, 4-byte CRC —
+// from just after the signature to the end of the file. The first chunk
+// must be IHDR, whose payload opens with the canvas width and height, and
+// the walk must land exactly on an IEND chunk at EOF: that proves no chunk
+// was truncated or padded in transit, which a tail-only check cannot see.
+let offset = 8;
+let width = 0;
+let height = 0;
+let sawIend = false;
+while (offset < data.length) {
+  if (offset + 8 > data.length) {
+    throw new Error('entry.png: truncated chunk header');
+  }
+  const length = data.readUInt32BE(offset);
+  const type = data.toString('ascii', offset + 4, offset + 8);
+  if (offset === 8 && type !== 'IHDR') {
+    throw new Error(`entry.png: first chunk is ${type}, expected IHDR`);
+  }
+  if (type === 'IHDR') {
+    width = data.readUInt32BE(offset + 8);
+    height = data.readUInt32BE(offset + 12);
+  }
+  if (type === 'IEND') {
+    sawIend = true;
+  }
+  offset += 12 + length;
+}
+if (offset !== data.length || !sawIend) {
+  throw new Error('entry.png: chunk walk does not end cleanly at IEND');
+}
 if (width !== 1024 || height !== 1024) {
-  throw new Error(`entry.png is ${width}x${height}, expected 1024x1024`);
+  throw new Error(`entry.png: canvas is ${width}x${height}, expected 1024x1024`);
 }
-if (bytes.length > MAX_BYTES) {
-  throw new Error(`entry.png is ${bytes.length} bytes, over the 1 MiB cap`);
-}
-// The file must end with a well-formed IEND chunk: 4 zero length bytes, the
-// ASCII tag IEND, and its fixed CRC. A truncated download fails here instead
-// of in the grader's sandbox.
-const IEND_CRC = 0xae426082;
-const tail = bytes.subarray(bytes.length - 12);
-if (tail.readUInt32BE(0) !== 0 || tail.toString('ascii', 4, 8) !== 'IEND' ||
-    tail.readUInt32BE(8) !== IEND_CRC) {
-  throw new Error('entry.png does not end with a well-formed IEND chunk');
+if (data.length >= 1024 * 1024) {
+  throw new Error(`entry.png: ${data.length} bytes, over the 1 MiB cap`);
 }
 
-copyFileSync(src, join(process.env.MAKEFUN_OUTPUT_DIR ?? '/output', 'entry.png'));
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+mkdirSync(outDir, { recursive: true });
+copyFileSync(pngPath, join(outDir, 'entry.png'));
